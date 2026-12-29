@@ -34,44 +34,16 @@ COPY drizzle ./drizzle
 
 RUN mkdir /home/vane/uploads
 
+# Pin runtime deps to the versions the builder resolved (no lockfile here otherwise re-resolves ranges)
+COPY --from=builder /home/vane/yarn.lock ./yarn.lock
 RUN yarn add playwright
 RUN yarn playwright install --with-deps --only-shell chromium
-
-RUN useradd --shell /bin/bash --system \
-    --home-dir "/usr/local/searxng" \
-    --comment 'Privacy-respecting metasearch engine' \
-    searxng
-
-RUN mkdir "/usr/local/searxng"
-RUN mkdir -p /etc/searxng
-RUN chown -R "searxng:searxng" "/usr/local/searxng"
-
-COPY searxng/settings.yml /etc/searxng/settings.yml
-COPY searxng/limiter.toml /etc/searxng/limiter.toml
-COPY searxng/uwsgi.ini /etc/searxng/uwsgi.ini
-RUN chown -R searxng:searxng /etc/searxng
-
-USER searxng
-
-RUN git clone "https://github.com/searxng/searxng" \
-                   "/usr/local/searxng/searxng-src"
-
-RUN python3 -m venv "/usr/local/searxng/searx-pyenv"
-RUN "/usr/local/searxng/searx-pyenv/bin/pip" install --upgrade pip setuptools wheel pyyaml msgspec typing_extensions
-RUN cd "/usr/local/searxng/searxng-src" && \
-    "/usr/local/searxng/searx-pyenv/bin/pip" install --use-pep517 --no-build-isolation -e .
-
-USER root
 
 WORKDIR /home/vane
 COPY entrypoint.sh ./entrypoint.sh
 RUN chmod +x ./entrypoint.sh
 RUN sed -i 's/\r$//' ./entrypoint.sh || true
 
-RUN echo "searxng ALL=(ALL) NOPASSWD: ALL" >> /etc/sudoers
-
-EXPOSE 3000 8080
-
-ENV SEARXNG_API_URL=http://localhost:8080
+EXPOSE 3000
 
 CMD ["/home/vane/entrypoint.sh"]

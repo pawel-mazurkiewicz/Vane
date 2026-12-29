@@ -1,6 +1,9 @@
 import { JSDOM } from 'jsdom';
 import { Readability } from '@mozilla/readability';
 import { Mutex } from 'async-mutex';
+import { PDFParse } from 'pdf-parse';
+import { CanvasFactory } from 'pdf-parse/worker';
+import type { BrowserContext } from 'playwright';
 
 class Scraper {
   private static browser: any | undefined;
@@ -67,6 +70,10 @@ class Scraper {
     this.userCount++;
 
     try {
+      if (/\.pdf(?:[?#]|$)/i.test(url)) {
+        return await this.scrapePdf(context, url);
+      }
+
       await page.goto(url, {
         waitUntil: 'domcontentloaded',
         timeout: this.NAVIGATION_TIMEOUT,
@@ -95,6 +102,14 @@ class Scraper {
         title,
       };
     } catch (err) {
+      if (err instanceof Error && /download is starting/i.test(err.message)) {
+        try {
+          return await this.scrapePdf(context, url);
+        } catch (pdfErr) {
+          console.log(`PDF extraction failed for ${url}:`, pdfErr);
+        }
+      }
+
       console.log(`Error scraping ${url}:`, err);
 
       return {
@@ -109,6 +124,66 @@ class Scraper {
       if (this.userCount === 0) {
         this.scheduleIdleKill();
       }
+    }
+  }
+
+  private static async scrapePdf(
+    context: BrowserContext,
+    url: string,
+  ): Promise<{ content: string; title: string }> {
+    const response = await context.request.get(url, {
+      timeout: this.NAVIGATION_TIMEOUT,
+    });
+
+    if (!response.ok()) {
+      throw new Error(`HTTP ${response.status()}`);
+    }
+
+    const contentType = (response.headers()['content-type'] ?? '')
+      .toLowerCase();
+
+    if (!contentType.includes('application/pdf')) {
+      throw new Error(`Unsupported content type: ${contentType || 'unknown'}`);
+    }
+
+    const parser = new PDFParse({
+      data: await response.body(),
+      CanvasFactory,
+    });
+
+    try {
+      const { text } = await parser.getText();
+      const info = await parser
+        .getInfo()
+        .then((res) => res.info)
+        .catch(() => undefined);
+
+      const trimmed = text?.trim();
+
+      if (!trimmed) {
+        throw new Error('No text extracted from PDF');
+      }
+
+      let fallbackTitle = url;
+      try {
+        fallbackTitle = decodeURIComponent(
+          (url.split('/').pop() ?? url).split('?')[0],
+        );
+      } catch {
+        fallbackTitle = url;
+      }
+
+      const title = info?.Title ?? fallbackTitle;
+
+      return {
+        content: `
+        # ${title} - ${url}
+        ${trimmed}
+        `,
+        title,
+      };
+    } finally {
+      await parser.destroy().catch(() => undefined);
     }
   }
 }
